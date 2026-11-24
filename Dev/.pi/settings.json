@@ -1,7 +1,7 @@
 {
   "defaultProvider": "opencode-go",
   "defaultModel": "glm-5.3",
-  "defaultThinkingLevel": "high",
+  "defaultThinkingLevel": "medium",
   "subagents": {
     "defaultProvider": "opencode-go",
     "defaultModel": "opencode-go/glm-5.3",
@@ -25,7 +25,7 @@
         "thinking": "high"
       },
       "reviewer": {
-        "model": "opencode-go/gemini-4-argon",
+        "model": "opencode-go/glm-5.3",
         "thinking": "high"
       },
       "evidence-auditor": {
@@ -33,7 +33,7 @@
         "thinking": "low"
       },
       "oracle": {
-        "model": "opencode-go/kimi-k3.1-pro",
+        "model": "opencode-go/kimi-k3",
         "thinking": "high"
       },
       "advisor": {
@@ -41,7 +41,7 @@
         "thinking": "high"
       },
       "delegate": {
-        "model": "opencode-go/glm-5.3-flash",
+        "model": "opencode-go/deepseek-v4.1-flash",
         "thinking": "low"
       }
     },
