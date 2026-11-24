@@ -1,6 +1,6 @@
 {
   "theme": "dark",
-  "lastChangelogVersion": "1.5.2",
+  "lastChangelogVersion": "1.6.0",
   "packages": [
     "npm:pi-mcp-adapter",
     "npm:pi-web-access",
@@ -11,7 +11,6 @@
     "npm:pi-zentui",
     "npm:pi-open-tui",
     "npm:pi-antigravity",
-    "npm:billion-context-pi",
     "npm:openwiki",
     "npm:pi-cache-optimizer",
     "npm:pi-rtk-optimizer",
@@ -45,11 +44,7 @@
           "bash",
           "edit",
           "write",
-          "contact_supervisor",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "contact_supervisor"
         ]
       },
       "evidence-auditor": {
@@ -58,11 +53,7 @@
           "web_search",
           "fetch_content",
           "get_search_content",
-          "source_check",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "source_check"
         ]
       },
       "oracle": {
@@ -71,11 +62,7 @@
           "grep",
           "find",
           "ls",
-          "bash",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "bash"
         ],
         "model": "openai-codex/gpt-6-astra",
         "thinking": "medium"
@@ -87,11 +74,7 @@
           "web_search",
           "fetch_content",
           "get_search_content",
-          "source_check",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "source_check"
         ],
         "model": "openai-codex/gpt-6.1-terra"
       },
@@ -102,11 +85,7 @@
           "find",
           "ls",
           "watchdog_diff",
-          "contact_supervisor",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "contact_supervisor"
         ],
         "model": "openai-codex/gpt-6.1-sol"
       },
@@ -118,11 +97,7 @@
           "ls",
           "bash",
           "write",
-          "contact_supervisor",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "contact_supervisor"
         ],
         "model": "openai-codex/gpt-6-luna"
       },
@@ -135,11 +110,7 @@
           "bash",
           "edit",
           "write",
-          "contact_supervisor",
-          "compress",
-          "decompress",
-          "search_context",
-          "acp_status"
+          "contact_supervisor"
         ],
         "model": "openai-codex/gpt-6-luna",
         "thinking": "low"
@@ -154,12 +125,12 @@
     "{\"source\":\"npm:pi-rtk-optimizer\",\"scope\":\"user\"}": "0.9.0",
     "{\"source\":\"npm:pi-mcp-adapter\",\"scope\":\"user\"}": "7.0.1",
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0",
-    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.89.1",
-    "{\"source\":\"npm:pi-open-tui\",\"scope\":\"user\"}": "0.4.6",
+    "{\"source\":\"npm:pi-subagents\",\"scope\":\"user\"}": "0.90.0",
+    "{\"source\":\"npm:pi-open-tui\",\"scope\":\"user\"}": "0.4.7",
     "{\"source\":\"npm:opensec-pi-subagents@0.20.9\",\"scope\":\"user\"}": "0.20.9",
     "{\"source\":\"npm:pi-rtk-optimizer\",\"scope\":\"project\"}": "0.9.0",
     "{\"source\":\"npm:opensec-pi-subagents@0.20.9\",\"scope\":\"project\"}": "0.20.9",
     "{\"source\":\"npm:pi-cache-optimizer\",\"scope\":\"project\"}": "2.10.6",
-    "{\"source\":\"npm:pi-cache-optimizer\",\"scope\":\"user\"}": "2.10.6"
+    "{\"source\":\"npm:pi-cache-optimizer\",\"scope\":\"user\"}": "2.10.8"
   }
 }

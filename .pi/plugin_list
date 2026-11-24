@@ -9,15 +9,27 @@ User packages:
     /home/omary/.pi/agent/npm/node_modules/context-mode
   npm:@juicesharp/rpiv-ask-user-question
     /home/omary/.pi/agent/npm/node_modules/@juicesharp/rpiv-ask-user-question
-  npm:@juicesharp/rpiv-todo
-    /home/omary/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo
   npm:@dietrichgebert/ponytail
     /home/omary/.pi/agent/npm/node_modules/@dietrichgebert/ponytail
-  npm:billion-context-pi
-    /home/omary/.pi/agent/npm/node_modules/billion-context-pi
   npm:pi-zentui
     /home/omary/.pi/agent/npm/node_modules/pi-zentui
-  npm:@narumitw/pi-usage
-    /home/omary/.pi/agent/npm/node_modules/@narumitw/pi-usage
   npm:pi-open-tui
     /home/omary/.pi/agent/npm/node_modules/pi-open-tui
+  npm:pi-antigravity
+    /home/omary/.pi/agent/npm/node_modules/pi-antigravity
+  npm:openwiki
+    /home/omary/.pi/agent/npm/node_modules/openwiki
+  npm:pi-cache-optimizer
+    /home/omary/.pi/agent/npm/node_modules/pi-cache-optimizer
+  npm:pi-rtk-optimizer
+    /home/omary/.pi/agent/npm/node_modules/pi-rtk-optimizer
+  npm:@pi-unipi/notify
+    /home/omary/.pi/agent/npm/node_modules/@pi-unipi/notify
+  npm:pi-btw
+    /home/omary/.pi/agent/npm/node_modules/pi-btw
+  npm:openlore
+    /home/omary/.pi/agent/npm/node_modules/openlore
+  npm:@juicesharp/rpiv-todo
+    /home/omary/.pi/agent/npm/node_modules/@juicesharp/rpiv-todo
+  npm:@ff-labs/pi-fff
+    /home/omary/.pi/agent/npm/node_modules/@ff-labs/pi-fff

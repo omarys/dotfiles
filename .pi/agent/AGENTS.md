@@ -24,6 +24,12 @@ At the start of non-trivial work, identify the tasks to delegate before doing th
 7. A delegated child completes its assigned task directly. Further delegation requires explicit permission from its parent and tools that allow it.
 8. Report launch or runtime failures. Retry through the subagent protocol or ask before switching execution modes.
 
+## Tool output and context-mode
+
+- Any tool result over `CTX_REPLACE_TRIGGER_BYTES` (default 4096) comes back as a `ctx_search({...})` pointer line. That pointer IS the result — the output was indexed, not lost. Recover it with `ctx_search`, never by re-issuing the identical call.
+- Use `ctx_execute` (or `ctx_batch`) instead of `bash` when a command prints more than about 20 lines: only what the code prints enters context.
+- After a compaction, or when resuming an earlier session, call `ctx_resume` before repeating earlier work.
+
 ## Scope
 
 These instructions apply across projects unless project instructions override them. Keep delegation policy here rather than modifying installed package skills or prompts.

@@ -10,7 +10,10 @@ chapter_stale_hours = 24
 delete_after_read = false
 
 [labrador]
-providers = ["mangadistrict"]
+providers = [
+    "novelarchive",
+    "novelping",
+]
 
 [komikku.sources]
 "Weeb Central" = "https://weebcentral.com/"
