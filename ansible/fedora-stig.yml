@@ -1,0 +1,440 @@
+---
+- name: Apply and Verify IL5 P1 STIG Rules for Fedora Workstation
+  hosts: localhost
+  connection: local
+  become: false
+  vars:
+    user_name: "{{ ansible_facts['user_id'] | default('omary') }}"
+    user_home: "{{ ansible_facts['env']['HOME'] | default('/home/' + user_name) }}"
+    # Mirrors the risky -x / norootlogin rule in apply-p1-stig.sh; disabled by
+    # default because it writes a malformed 6-field /etc/passwd entry for root
+    # (missing the GECOS column), which breaks pwck and can break su/sudo -i/rescue.
+    apply_experimental_stigs: false
+    # Destination for the generated Markdown compliance report (override with -e).
+    stig_report_path: "{{ user_home }}/p1-stig-report-{{ ansible_facts['hostname'] }}-{{ ansible_facts['date_time']['date'] }}.md"
+  handlers:
+    - name: Reload systemd daemon
+      become: true
+      ansible.builtin.systemd:
+        daemon_reload: true
+  tasks:
+    # =========================================================================
+    # 1. Standard IL5 STIG Rules (Low Usability Impact)
+    # =========================================================================
+    - name: Apply standard IL5 STIG rules
+      become: true
+      tags: [apply]
+      block:
+        - name: Disable GDM automatic login
+          community.general.ini_file:
+            path: /etc/gdm/custom.conf
+            section: daemon
+            option: AutomaticLoginEnable
+            value: "False"
+            no_extra_spaces: true
+            mode: "0644"
+
+        - name: Mask ctrl-alt-del.target
+          ansible.builtin.file:
+            src: /dev/null
+            dest: /etc/systemd/system/ctrl-alt-del.target
+            state: link
+            force: true
+          notify: Reload systemd daemon
+
+        - name: Set minimum password length to 15 in pwquality.conf
+          ansible.builtin.lineinfile:
+            path: /etc/security/pwquality.conf
+            regexp: '^\s*#?\s*minlen\s*='
+            line: "minlen = 15"
+            state: present
+
+        - name: Check if /var/log/messages exists
+          ansible.builtin.stat:
+            path: /var/log/messages
+          register: var_log_messages
+
+        - name: Create /var/log/messages if missing
+          ansible.builtin.file:
+            path: /var/log/messages
+            state: touch
+            owner: root
+            group: root
+            mode: "0600"
+          when: not var_log_messages.stat.exists
+
+        - name: Ensure /var/log/messages is owned by root:root
+          ansible.builtin.file:
+            path: /var/log/messages
+            state: file
+            owner: root
+            group: root
+          when: var_log_messages.stat.exists
+
+        - name: Check current authselect features
+          ansible.builtin.command:
+            cmd: authselect current --raw
+          register: authselect_current
+          changed_when: false
+          check_mode: false
+
+        - name: Disable nullok via authselect without-nullok feature
+          ansible.builtin.command:
+            cmd: authselect enable-feature without-nullok
+          when: "'without-nullok' not in authselect_current.stdout.split()"
+          changed_when: true
+
+    # =========================================================================
+    # 2. Experimental IL5 STIG Rules (opt-in: -e apply_experimental_stigs=true)
+    # =========================================================================
+    - name: Apply experimental norootlogin STIG rule
+      become: true
+      when: apply_experimental_stigs | bool
+      tags: [apply, experimental]
+      block:
+        # The IL5 compliance check expects `root:x:0:0:/root:/sbin/nologin`
+        # (missing the GECOS/comment column) and flags `operator` having /root.
+        - name: Set root /etc/passwd entry to nologin
+          ansible.builtin.lineinfile:
+            path: /etc/passwd
+            regexp: "^root:"
+            line: "root:x:0:0:/root:/sbin/nologin"
+
+        - name: Set operator /etc/passwd entry to nologin
+          ansible.builtin.lineinfile:
+            path: /etc/passwd
+            regexp: "^operator:"
+            line: "operator:x:11:0:operator:/:/sbin/nologin"
+
+    - name: Flush handlers before compliance verification
+      ansible.builtin.meta: flush_handlers
+      tags: [apply]
+
+    # =========================================================================
+    # 3. Compliance Verification & Markdown Report (runnable via --tags report)
+    # =========================================================================
+    - name: Verify P1 STIG compliance and generate report
+      tags: [report, verify]
+      block:
+        - name: Read /etc/gdm/custom.conf
+          ansible.builtin.slurp:
+            src: /etc/gdm/custom.conf
+          register: gdm_conf_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Stat /etc/systemd/system/ctrl-alt-del.target
+          ansible.builtin.stat:
+            path: /etc/systemd/system/ctrl-alt-del.target
+          register: cad_stat
+          check_mode: false
+
+        - name: Read /etc/security/pwquality.conf
+          ansible.builtin.slurp:
+            src: /etc/security/pwquality.conf
+          register: pwquality_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Stat /var/log/messages
+          ansible.builtin.stat:
+            path: /var/log/messages
+          register: varlog_stat
+          check_mode: false
+
+        - name: Read /etc/authselect/system-auth
+          ansible.builtin.slurp:
+            src: /etc/authselect/system-auth
+          register: system_auth_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Read /etc/authselect/password-auth
+          ansible.builtin.slurp:
+            src: /etc/authselect/password-auth
+          register: password_auth_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Check active authselect profile and features
+          ansible.builtin.command:
+            cmd: authselect current --raw
+          register: authselect_verify
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Read /etc/passwd
+          ansible.builtin.slurp:
+            src: /etc/passwd
+          register: passwd_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Check SELinux enforcement mode
+          ansible.builtin.command:
+            cmd: getenforce
+          register: selinux_cmd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Gather systemd service facts
+          ansible.builtin.service_facts:
+          failed_when: false
+          check_mode: false
+
+        - name: Check block devices for LUKS disk encryption
+          ansible.builtin.command:
+            cmd: lsblk -rno NAME,TYPE,FSTYPE,MOUNTPOINT
+          register: lsblk_cmd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Check DoD PKI CA anchors in system trust
+          ansible.builtin.find:
+            paths: /etc/pki/ca-trust/source/anchors
+            patterns:
+              - "*DOD*.pem"
+              - "*DoD*.pem"
+              - "*dod*.pem"
+              - "*DOD*.crt"
+              - "*DoD*.crt"
+              - "*dod*.crt"
+          register: dod_certs_find
+          check_mode: false
+
+        - name: Evaluate compliance check results
+          ansible.builtin.set_fact:
+            stig_eval: >-
+              {%- set gdm_text = (gdm_conf_raw.content | b64decode) if gdm_conf_raw.content is defined else '' -%}
+              {%- set autologin_pass = (
+                gdm_text | regex_search('(?ms)^\\[daemon\\][^\\[]*^AutomaticLoginEnable\\s*=\\s*[Ff]alse\\b')
+              ) is not none -%}
+              {%- set cad_target = cad_stat.stat.lnk_target | default('') -%}
+              {%- set cad_pass = (cad_stat.stat.islnk | default(false)) and (cad_target == '/dev/null') -%}
+              {%- set pwq_text = (pwquality_raw.content | b64decode) if pwquality_raw.content is defined else '' -%}
+              {%- set minlen_matches = pwq_text | regex_findall('(?m)^\\s*minlen\\s*=\\s*(\\d+)') -%}
+              {%- set minlen_val = (minlen_matches | last | int) if (minlen_matches | length > 0) else 0 -%}
+              {%- set minlen_pass = minlen_val >= 15 -%}
+              {%- set varlog_exists = varlog_stat.stat.exists | default(false) -%}
+              {%- set varlog_owner = varlog_stat.stat.pw_name | default('') -%}
+              {%- set varlog_group = varlog_stat.stat.gr_name | default('') -%}
+              {%- set varlog_pass = varlog_exists and (varlog_owner == 'root') and (varlog_group == 'root') -%}
+              {%- set sysauth_text = (system_auth_raw.content | b64decode) if system_auth_raw.content is defined else '' -%}
+              {%- set pwauth_text = (password_auth_raw.content | b64decode) if password_auth_raw.content is defined else '' -%}
+              {%- set sysauth_nullok = sysauth_text | regex_findall('\\bnullok\\b') | length -%}
+              {%- set pwauth_nullok = pwauth_text | regex_findall('\\bnullok\\b') | length -%}
+              {%- set authselect_tokens = authselect_verify.stdout | default('') | split -%}
+              {%- set nullok_files_ok = (system_auth_raw.content is defined) and (password_auth_raw.content is defined) -%}
+              {%- set nullok_pass = nullok_files_ok and (sysauth_nullok == 0) and (pwauth_nullok == 0) -%}
+              {%- set passwd_text = (passwd_raw.content | b64decode) if passwd_raw.content is defined else '' -%}
+              {%- set root_lines = passwd_text | regex_findall('(?m)^root:.*$') -%}
+              {%- set op_lines = passwd_text | regex_findall('(?m)^operator:.*$') -%}
+              {%- set root_line = root_lines[0] if root_lines | length > 0 else 'missing' -%}
+              {%- set op_line = op_lines[0] if op_lines | length > 0 else 'missing' -%}
+              {%- set noroot_pass = (root_line == 'root:x:0:0:/root:/sbin/nologin') and (op_line == 'operator:x:11:0:operator:/:/sbin/nologin') -%}
+              {%- set selinux_mode = selinux_cmd.stdout | default('unknown') | trim -%}
+              {%- set selinux_pass = selinux_mode == 'Enforcing' -%}
+              {%- set fw_svc = (ansible_facts.services | default({})).get('firewalld.service', {}) -%}
+              {%- set fw_state = fw_svc.state | default('unknown') -%}
+              {%- set fw_status = fw_svc.status | default('unknown') -%}
+              {%- set fw_pass = fw_state == 'running' -%}
+              {%- set luks_lines = lsblk_cmd.stdout_lines | default([]) | select('search', '\\b(crypt|crypto_LUKS)\\b') | list -%}
+              {%- set luks_pass = luks_lines | length > 0 -%}
+              {%- set dod_files = dod_certs_find.files | default([]) | map(attribute='path') | map('basename') | sort | list -%}
+              {%- set dod_pass = dod_files | length > 0 -%}
+              {%- set autologin_ev = (
+                'AutomaticLoginEnable=False in /etc/gdm/custom.conf [daemon]'
+                if autologin_pass
+                else 'AutomaticLoginEnable=False not set under [daemon] in /etc/gdm/custom.conf'
+              ) -%}
+              {%- set cad_ev = (
+                'masked (symlink -> ' ~ (cad_target or 'none') ~ ')'
+                if cad_pass
+                else 'not masked (target=' ~ (cad_target or 'not a symlink') ~ ')'
+              ) -%}
+              {%- set minlen_ev = (
+                'minlen = ' ~ (minlen_val | string) ~ ' in /etc/security/pwquality.conf'
+                if minlen_val > 0
+                else 'minlen not set in /etc/security/pwquality.conf'
+              ) -%}
+              {%- set varlog_ev = (
+                'owner=' ~ varlog_owner ~ ':' ~ varlog_group ~ ', mode=' ~ (varlog_stat.stat.mode | default(''))
+                if varlog_exists
+                else '/var/log/messages missing'
+              ) -%}
+              {%- set nullok_feat = 'enabled' if 'without-nullok' in authselect_tokens else 'disabled' -%}
+              {%- set nullok_ev = (
+                'authselect without-nullok=' ~ nullok_feat
+                ~ '; system-auth=' ~ (sysauth_nullok | string)
+                ~ ', password-auth=' ~ (pwauth_nullok | string) ~ ' nullok entries'
+              ) -%}
+              {%- set luks_ev = (
+                (luks_lines | length | string) ~ ' encrypted block device(s) detected'
+                if luks_pass
+                else 'no crypt/crypto_LUKS block devices detected'
+              ) -%}
+              {%- set dod_ev = (
+                (dod_files | length | string) ~ ' anchor(s): ' ~ (dod_files | join(', '))
+                if dod_pass
+                else 'no DoD CA files found in /etc/pki/ca-trust/source/anchors'
+              ) -%}
+              {%- set p1_checks = [
+                {
+                  'id': 'autologin',
+                  'rule': 'Disable GDM automatic login',
+                  'tier': 'Standard',
+                  'passed': autologin_pass,
+                  'status': 'PASS' if autologin_pass else 'FAIL',
+                  'evidence': autologin_ev
+                },
+                {
+                  'id': 'ctlaltdel',
+                  'rule': 'Disable and mask ctrl-alt-del.target',
+                  'tier': 'Standard',
+                  'passed': cad_pass,
+                  'status': 'PASS' if cad_pass else 'FAIL',
+                  'evidence': cad_ev
+                },
+                {
+                  'id': 'minpasslen',
+                  'rule': 'Minimum password length >= 15',
+                  'tier': 'Standard',
+                  'passed': minlen_pass,
+                  'status': 'PASS' if minlen_pass else 'FAIL',
+                  'evidence': minlen_ev
+                },
+                {
+                  'id': 'varlogmessageroot',
+                  'rule': '/var/log/messages exists and owned by root:root',
+                  'tier': 'Standard',
+                  'passed': varlog_pass,
+                  'status': 'PASS' if varlog_pass else 'FAIL',
+                  'evidence': varlog_ev
+                },
+                {
+                  'id': 'nullpassword',
+                  'rule': 'Disallow null passwords (no nullok in PAM)',
+                  'tier': 'Standard (authselect)',
+                  'passed': nullok_pass,
+                  'status': 'PASS' if nullok_pass else 'FAIL',
+                  'evidence': nullok_ev
+                },
+                {
+                  'id': 'norootlogin',
+                  'rule': 'Root/operator nologin in /etc/passwd',
+                  'tier': 'Experimental (-x)',
+                  'passed': noroot_pass,
+                  'status': 'PASS' if noroot_pass else ('OPT-OUT' if not (apply_experimental_stigs | bool) else 'FAIL'),
+                  'evidence': 'root & operator set to /sbin/nologin' if noroot_pass else 'root=`' ~ root_line ~ '`; operator=`' ~ op_line ~ '`'
+                }
+              ] -%}
+              {%- set posture_checks = [
+                {
+                  'id': 'selinux',
+                  'rule': 'SELinux enforcing mode',
+                  'passed': selinux_pass,
+                  'status': 'PASS' if selinux_pass else 'WARN',
+                  'evidence': 'getenforce=' ~ selinux_mode
+                },
+                {
+                  'id': 'firewalld',
+                  'rule': 'Firewall active (firewalld)',
+                  'passed': fw_pass,
+                  'status': 'PASS' if fw_pass else 'WARN',
+                  'evidence': 'state=' ~ fw_state ~ ', status=' ~ fw_status
+                },
+                {
+                  'id': 'luks',
+                  'rule': 'Full-disk encryption (LUKS)',
+                  'passed': luks_pass,
+                  'status': 'PASS' if luks_pass else 'WARN',
+                  'evidence': luks_ev
+                },
+                {
+                  'id': 'dod_pki',
+                  'rule': 'DoD PKI root CAs in system trust',
+                  'passed': dod_pass,
+                  'status': 'PASS' if dod_pass else 'WARN',
+                  'evidence': dod_ev
+                }
+              ] -%}
+              {%- set p1_passed = p1_checks | selectattr('passed') | list | length -%}
+              {%- set p1_total = p1_checks | length -%}
+              {%- set p1_pct = ((p1_passed * 100.0) / p1_total) | round(1) -%}
+              {%- set p1_verdict = (
+                'COMPLIANT (>= 80% threshold)'
+                if p1_pct >= 80.0
+                else 'NON-COMPLIANT (< 80% threshold)'
+              ) -%}
+              {%- set posture_passed = posture_checks | selectattr('passed') | list | length -%}
+              {%- set posture_total = posture_checks | length -%}
+              {{ {
+                'p1_checks': p1_checks,
+                'p1_passed': p1_passed,
+                'p1_total': p1_total,
+                'p1_pct': p1_pct,
+                'p1_compliant': p1_pct >= 80.0,
+                'p1_verdict': p1_verdict,
+                'posture_checks': posture_checks,
+                'posture_passed': posture_passed,
+                'posture_total': posture_total
+              } }}
+          check_mode: false
+
+        - name: Render Markdown compliance report content
+          ansible.builtin.set_fact:
+            stig_report_md: |
+              # Platform One (IL5) STIG Compliance Report
+
+              - **Generated:** {{ ansible_facts['date_time']['iso8601'] }}
+              - **Host:** {{ ansible_facts['fqdn'] }} ({{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }})
+              - **Kernel:** {{ ansible_facts['kernel'] }}
+              - **P1 STIG Score:** **{{ stig_eval.p1_passed }}/{{ stig_eval.p1_total }} ({{ stig_eval.p1_pct }}%)** — **{{ stig_eval.p1_verdict }}**
+              - **Workstation Posture:** **{{ stig_eval.posture_passed }}/{{ stig_eval.posture_total }}** passing
+
+              ## 1. Platform One STIG Checks (`apply-p1-stig.sh`)
+
+              | Rule ID | Requirement | Tier | Status | Evidence |
+              | :--- | :--- | :--- | :--- | :--- |
+              {% for c in stig_eval.p1_checks %}
+              | `{{ c.id }}` | {{ c.rule }} | {{ c.tier }} | **{{ c.status }}** | {{ c.evidence }} |
+              {% endfor %}
+
+              > **Note:** Per `apply-p1-stig.sh`, IL5 clients require >= 80% pass rate.
+              > The `norootlogin` (`-x`) rule is opted out by default because it writes a non-standard 6-field `root` entry to `/etc/passwd`.
+
+              ## 2. Core Workstation Security Posture
+
+              | Check ID | Control | Status | Evidence |
+              | :--- | :--- | :--- | :--- |
+              {% for c in stig_eval.posture_checks %}
+              | `{{ c.id }}` | {{ c.rule }} | **{{ c.status }}** | {{ c.evidence }} |
+              {% endfor %}
+          check_mode: false
+
+        - name: Check if report output directory exists
+          ansible.builtin.stat:
+            path: "{{ stig_report_path | dirname }}"
+          register: report_dir_stat
+          check_mode: false
+
+        - name: Ensure report output directory exists
+          ansible.builtin.file:
+            path: "{{ stig_report_path | dirname }}"
+            state: directory
+            mode: "0750"
+          when: not report_dir_stat.stat.exists
+
+        - name: Write Markdown compliance report
+          ansible.builtin.copy:
+            dest: "{{ stig_report_path }}"
+            content: "{{ stig_report_md }}"
+            mode: "0644"
+
+        - name: Display compliance summary in terminal
+          ansible.builtin.debug:
+            msg: "{{ (stig_report_md ~ '\nReport saved to: ' ~ stig_report_path).splitlines() }}"
+          check_mode: false

@@ -1,20 +1,2 @@
-[tools]
-"aqua:cilium/cilium-cli" = "latest"
-# Dotfiles Pre-Commit Hook Dependencies & Shell Baseline
-"aqua:tealdeer-rs/tealdeer" = "latest"
-gh = "latest"
-go = "latest"
-"http:inklecate" = "1.2.1"
-markdownlint-cli2 = "latest"
-node = "latest"
-pre-commit = "latest"
-python = "latest"
-rtk = "latest"
-ruff = "latest"
-shellcheck = "latest"
-trufflehog = "latest"
-yamlfmt = "latest"
-zig = "latest"
-
 [settings]
 experimental = true

@@ -344,3 +344,4 @@ eval "$(hoard shell-config -s zsh)"
 
 # opencode
 export PATH=/home/omary/.opencode/bin:$PATH
+eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"

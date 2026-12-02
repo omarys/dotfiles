@@ -9,10 +9,12 @@ python = "latest"
 rtk = "latest"
 ruff = "latest"
 shellcheck = "latest"
+tree-sitter = "latest"
 trufflehog = "latest"
 usage = "latest"
 uv = "latest"
 yamlfmt = "latest"
+zig = "latest"
 
 [tasks.init]
 description = "Install Ansible and galaxy collections required for provisioning"
