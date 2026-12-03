@@ -19,6 +19,13 @@
     # Opt-in GRUB2 bootloader password hash (generate via `grub2-mkpasswd-pbkdf2`
     # and pass `-e grub2_password_hash='grub.pbkdf2.sha512...'`).
     grub2_password_hash: ""
+    # Install OpenSCAP scanner + Fedora SCAP Security Guide content.
+    install_oscap: true
+    # Install Appgate SDP client and enable appgatedriver.service.
+    # Override appgate_rpm_source with a local path or versioned URL if needed.
+    install_appgate: true
+    appgate_rpm_source: "https://bin.appgate-sdp.com/latest/fedora/AppGate-SDP-client.rpm"
+    appgate_disable_gpg_check: true
     # Destination for the generated Markdown compliance report (override with -e).
     stig_report_path: "{{ user_home }}/p1-stig-report-{{ ansible_facts['hostname'] }}-{{ ansible_facts['date_time']['date'] }}.md"
   handlers:
@@ -60,6 +67,42 @@
         cmd: dconf update
       changed_when: true
   tasks:
+    # =========================================================================
+    # 0. Security & Compliance Tooling (OpenSCAP & Appgate SDP)
+    # =========================================================================
+    - name: Install OpenSCAP scanner and SCAP Security Guide
+      become: true
+      when: install_oscap | bool
+      tags: [apply, packages, oscap]
+      ansible.builtin.dnf:
+        name:
+          - openscap-scanner
+          - scap-security-guide
+        state: present
+
+    - name: Install and enable Appgate SDP client
+      become: true
+      when: install_appgate | bool
+      tags: [apply, packages, appgate]
+      block:
+        - name: Gather RPM package facts for Appgate check
+          ansible.builtin.package_facts:
+            manager: rpm
+          check_mode: false
+
+        - name: Install Appgate SDP RPM when not present
+          ansible.builtin.dnf:
+            name: "{{ appgate_rpm_source }}"
+            state: present
+            disable_gpg_check: "{{ appgate_disable_gpg_check | bool }}"
+          when: "'appgate' not in ansible_facts.packages"
+
+        - name: Ensure appgatedriver.service is enabled and running
+          ansible.builtin.systemd:
+            name: appgatedriver.service
+            enabled: true
+            state: started
+
     # =========================================================================
     # 1. Standard IL5 STIG Rules (Low Usability Impact)
     # =========================================================================
@@ -587,6 +630,12 @@
           register: dod_certs_find
           check_mode: false
 
+        - name: Gather RPM package facts for compliance verification
+          ansible.builtin.package_facts:
+            manager: rpm
+          failed_when: false
+          check_mode: false
+
         - name: Read /etc/dnf/dnf.conf for SCAP verification
           ansible.builtin.slurp:
             src: /etc/dnf/dnf.conf
@@ -650,6 +699,25 @@
               {%- set luks_pass = luks_lines | length > 0 -%}
               {%- set dod_files = dod_certs_find.files | default([]) | map(attribute='path') | map('basename') | sort | list -%}
               {%- set dod_pass = dod_files | length > 0 -%}
+              {%- set oscap_pkgs = (ansible_facts.packages | default({})).get('openscap-scanner', []) -%}
+              {%- set oscap_pass = oscap_pkgs | length > 0 -%}
+              {%- set oscap_ev = (
+                'openscap-scanner-' ~ oscap_pkgs[0].version ~ '-' ~ oscap_pkgs[0].release
+                if oscap_pass
+                else 'openscap-scanner not installed'
+              ) -%}
+              {%- set appgate_pkgs = (ansible_facts.packages | default({})).get('appgate', []) -%}
+              {%- set appgate_pkg_ok = appgate_pkgs | length > 0 -%}
+              {%- set appgate_svc = (ansible_facts.services | default({})).get('appgatedriver.service', {}) -%}
+              {%- set appgate_svc_state = appgate_svc.state | default('unknown') -%}
+              {%- set appgate_svc_status = appgate_svc.status | default('unknown') -%}
+              {%- set appgate_pass = appgate_pkg_ok and (appgate_svc_status == 'enabled' or appgate_svc_state == 'running') -%}
+              {%- set appgate_ev = (
+                'appgate-' ~ appgate_pkgs[0].version ~ '-' ~ appgate_pkgs[0].release
+                ~ '; appgatedriver.service state=' ~ appgate_svc_state ~ ', status=' ~ appgate_svc_status
+                if appgate_pkg_ok
+                else 'appgate package not installed'
+              ) -%}
               {%- set dnf_text = (dnf_conf_raw.content | b64decode) if dnf_conf_raw.content is defined else '' -%}
               {%- set dnf_gpg_pass = (dnf_text | regex_search('(?m)^\\s*gpgcheck\\s*=\\s*(1|[Tt]rue)\\b')) is not none -%}
               {%- set xdmcp_pass = (gdm_text | regex_search('(?ms)^\\[xdmcp\\][^\\[]*^Enable\\s*=\\s*[Ff]alse\\b')) is not none -%}
@@ -805,6 +873,20 @@
                   'passed': dod_pass,
                   'status': 'PASS' if dod_pass else 'WARN',
                   'evidence': dod_ev
+                },
+                {
+                  'id': 'oscap',
+                  'rule': 'OpenSCAP scanner installed (openscap-scanner)',
+                  'passed': oscap_pass,
+                  'status': 'PASS' if oscap_pass else 'WARN',
+                  'evidence': oscap_ev
+                },
+                {
+                  'id': 'appgate',
+                  'rule': 'Appgate SDP client installed and driver enabled',
+                  'passed': appgate_pass,
+                  'status': 'PASS' if appgate_pass else 'WARN',
+                  'evidence': appgate_ev
                 }
               ] -%}
               {%- set scap_checks = [
