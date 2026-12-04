@@ -3,6 +3,8 @@
   connection: local
   become: false
   vars:
+    # Allow pam_fprintd time to scan or fall back to password prompt on Fedora local become
+    ansible_local_become_success_timeout: 60
     user_name: "{{ ansible_facts['user_id'] | default('omary') }}"
     user_home: "{{ ansible_facts['env']['HOME'] | default('/home/' + user_name) }}"
     user_env:
@@ -15,7 +17,7 @@
       - clang-devel
       - curl
       - dnf-plugins-core
-      - emacs-pgtk
+      # - emacs-pgtk
       - file
       - fzf
       - ghostty
@@ -59,10 +61,9 @@
       - broot
       - cargo-update
       - dysk
-      - emacs-lsp-booster
+      # - emacs-lsp-booster
       - fd-find
       - git-delta
-      - hoard-rs
       - leaf-markdown-viewer
       - lsd
       - neovide
@@ -119,7 +120,14 @@
       block:
         - name: Purge old Docker versions
           ansible.builtin.dnf:
-            name: [docker, docker-client, docker-common, docker-latest, docker-engine]
+            name:
+              [
+                docker,
+                docker-client,
+                docker-common,
+                docker-latest,
+                docker-engine,
+              ]
             state: absent
         - name: Add Docker CE Repository
           ansible.builtin.get_url:
@@ -128,7 +136,8 @@
             mode: "0644"
         - name: Install Docker CE
           ansible.builtin.dnf:
-            name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin]
+            name:
+              [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin]
             state: present
             update_cache: true
         - name: Enable Docker Service
@@ -442,39 +451,39 @@
     # =========================================================================
     - name: 7. Configure Doom Emacs and LazyVim
       block:
-        - name: Check if Doom Emacs is installed
-          ansible.builtin.stat:
-            path: "{{ user_home }}/.config/emacs/bin/doom"
-          register: doom_bin_check
-        - name: Check if ~/.config/emacs is a symlink or non-git directory
-          ansible.builtin.stat:
-            path: "{{ user_home }}/.config/emacs"
-          register: emacs_dir_check
-          when: not doom_bin_check.stat.exists
-        - name: Remove symlinked ~/.config/emacs before cloning Doom Emacs
-          ansible.builtin.file:
-            path: "{{ user_home }}/.config/emacs"
-            state: absent
-          when:
-            - not doom_bin_check.stat.exists
-            - emacs_dir_check.stat.exists is defined
-            - emacs_dir_check.stat.exists
-            - emacs_dir_check.stat.islnk | default(false)
-        - name: Clone Doom Emacs Framework
-          ansible.builtin.git:
-            repo: https://github.com/doomemacs/doomemacs
-            dest: "{{ user_home }}/.config/emacs"
-            depth: 1
-            version: master
-          when: not doom_bin_check.stat.exists
-        - name: Sync Doom Emacs packages
-          ansible.builtin.command:
-            cmd: "{{ user_home }}/.config/emacs/bin/doom sync -u"
-          environment:
-            PATH: "{{ user_home }}/.local/bin:{{ user_home }}/.config/emacs/bin:{{ ansible_facts['env']['PATH'] }}"
-          failed_when: false
-          register: doom_sync
-          changed_when: "'Installing' in doom_sync.stdout or 'Updating' in doom_sync.stdout"
+        # - name: Check if Doom Emacs is installed
+        #   ansible.builtin.stat:
+        #     path: "{{ user_home }}/.config/emacs/bin/doom"
+        #   register: doom_bin_check
+        # - name: Check if ~/.config/emacs is a symlink or non-git directory
+        #   ansible.builtin.stat:
+        #     path: "{{ user_home }}/.config/emacs"
+        #   register: emacs_dir_check
+        #   when: not doom_bin_check.stat.exists
+        # - name: Remove symlinked ~/.config/emacs before cloning Doom Emacs
+        #   ansible.builtin.file:
+        #     path: "{{ user_home }}/.config/emacs"
+        #     state: absent
+        #   when:
+        #     - not doom_bin_check.stat.exists
+        #     - emacs_dir_check.stat.exists is defined
+        #     - emacs_dir_check.stat.exists
+        #     - emacs_dir_check.stat.islnk | default(false)
+        # - name: Clone Doom Emacs Framework
+        #   ansible.builtin.git:
+        #     repo: https://github.com/doomemacs/doomemacs
+        #     dest: "{{ user_home }}/.config/emacs"
+        #     depth: 1
+        #     version: master
+        #   when: not doom_bin_check.stat.exists
+        # - name: Sync Doom Emacs packages
+        #   ansible.builtin.command:
+        #     cmd: "{{ user_home }}/.config/emacs/bin/doom sync -u"
+        #   environment:
+        #     PATH: "{{ user_home }}/.local/bin:{{ user_home }}/.config/emacs/bin:{{ ansible_facts['env']['PATH'] }}"
+        #   failed_when: false
+        #   register: doom_sync
+        #   changed_when: "'Installing' in doom_sync.stdout or 'Updating' in doom_sync.stdout"
         - name: Fetch LazyVim Starter Template to temporary directory
           ansible.builtin.git:
             repo: https://github.com/LazyVim/starter

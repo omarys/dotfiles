@@ -4,12 +4,30 @@
   connection: local
   become: false
   vars:
+    # Allow pam_fprintd time to scan or fall back to password prompt on Fedora local become
+    ansible_local_become_success_timeout: 60
     user_name: "{{ ansible_facts['user_id'] | default('omary') }}"
     user_home: "{{ ansible_facts['env']['HOME'] | default('/home/' + user_name) }}"
     # Mirrors the risky -x / norootlogin rule in apply-p1-stig.sh; disabled by
     # default because it writes a malformed 6-field /etc/passwd entry for root
     # (missing the GECOS column), which breaks pwck and can break su/sudo -i/rescue.
     apply_experimental_stigs: false
+    # Enables ComplianceAsCode (SSG) workstation-safe hardening (CIS L1 / CUSP / Standard).
+    # Intentionally excludes controls that break Docker/libvirt (ip_forward),
+    # IPv6 SLAAC (accept_ra), USB peripherals (nousb), or /tmp compilers (noexec).
+    apply_scap_hardening: true
+    # Enables GNOME dconf screen-lock defaults (15m idle, immediate lock).
+    apply_scap_dconf_locks: true
+    # Opt-in GRUB2 bootloader password hash (generate via `grub2-mkpasswd-pbkdf2`
+    # and pass `-e grub2_password_hash='grub.pbkdf2.sha512...'`).
+    grub2_password_hash: ""
+    # Install OpenSCAP scanner + Fedora SCAP Security Guide content.
+    install_oscap: true
+    # Install Appgate SDP client and enable appgatedriver.service.
+    # Override appgate_rpm_source with a local path or versioned URL if needed.
+    install_appgate: true
+    appgate_rpm_source: "https://bin.appgate-sdp.com/latest/fedora/AppGate-SDP-client.rpm"
+    appgate_disable_gpg_check: true
     # Destination for the generated Markdown compliance report (override with -e).
     stig_report_path: "{{ user_home }}/p1-stig-report-{{ ansible_facts['hostname'] }}-{{ ansible_facts['date_time']['date'] }}.md"
   handlers:
@@ -17,7 +35,76 @@
       become: true
       ansible.builtin.systemd:
         daemon_reload: true
+
+    - name: Reload sysctl
+      become: true
+      ansible.builtin.command:
+        cmd: sysctl --system
+      changed_when: true
+
+    - name: Reload sshd
+      become: true
+      ansible.builtin.systemd:
+        name: sshd
+        state: reloaded
+      failed_when: false
+
+    - name: Restart chronyd
+      become: true
+      ansible.builtin.systemd:
+        name: chronyd
+        state: restarted
+      failed_when: false
+
+    - name: Restart systemd-journald
+      become: true
+      ansible.builtin.systemd:
+        name: systemd-journald
+        state: restarted
+      failed_when: false
+
+    - name: Update dconf database
+      become: true
+      ansible.builtin.command:
+        cmd: dconf update
+      changed_when: true
   tasks:
+    # =========================================================================
+    # 0. Security & Compliance Tooling (OpenSCAP & Appgate SDP)
+    # =========================================================================
+    - name: Install OpenSCAP scanner and SCAP Security Guide
+      become: true
+      when: install_oscap | bool
+      tags: [apply, packages, oscap]
+      ansible.builtin.dnf:
+        name:
+          - openscap-scanner
+          - scap-security-guide
+        state: present
+
+    - name: Install and enable Appgate SDP client
+      become: true
+      when: install_appgate | bool
+      tags: [apply, packages, appgate]
+      block:
+        - name: Gather RPM package facts for Appgate check
+          ansible.builtin.package_facts:
+            manager: rpm
+          check_mode: false
+
+        - name: Install Appgate SDP RPM when not present
+          ansible.builtin.dnf:
+            name: "{{ appgate_rpm_source }}"
+            state: present
+            disable_gpg_check: "{{ appgate_disable_gpg_check | bool }}"
+          when: "'appgate' not in ansible_facts.packages"
+
+        - name: Ensure appgatedriver.service is enabled and running
+          ansible.builtin.systemd:
+            name: appgatedriver.service
+            enabled: true
+            state: started
+
     # =========================================================================
     # 1. Standard IL5 STIG Rules (Low Usability Impact)
     # =========================================================================
@@ -85,7 +172,349 @@
           changed_when: true
 
     # =========================================================================
-    # 2. Experimental IL5 STIG Rules (opt-in: -e apply_experimental_stigs=true)
+    # 2. ComplianceAsCode (SSG) Fedora Workstation Hardening
+    #    Merged from scap-security-guide (standard / cusp_fedora / cis_workstation_l1).
+    #    Fresh-install-only items (LUKS full-disk encryption, separate /var,
+    #    /var/log, /var/log/audit, /var/tmp, /home partitions) cannot be applied
+    #    in-place and are tracked in the report below.
+    # =========================================================================
+    - name: Apply ComplianceAsCode workstation-safe hardening
+      become: true
+      when: apply_scap_hardening | bool
+      tags: [apply, scap]
+      block:
+        - name: Ensure DNF gpgcheck and localpkg_gpgcheck are enabled
+          community.general.ini_file:
+            path: /etc/dnf/dnf.conf
+            section: main
+            option: "{{ item.option }}"
+            value: "{{ item.value }}"
+            no_extra_spaces: true
+            mode: "0644"
+          loop:
+            - { option: gpgcheck, value: "1" }
+            - { option: localpkg_gpgcheck, value: "1" }
+
+        - name: Disable XDMCP in GDM
+          community.general.ini_file:
+            path: /etc/gdm/custom.conf
+            section: xdmcp
+            option: Enable
+            value: "false"
+            no_extra_spaces: true
+            mode: "0644"
+
+        - name: Check if Libreswan /etc/ipsec.conf exists
+          ansible.builtin.stat:
+            path: /etc/ipsec.conf
+          register: ipsec_conf_stat
+
+        - name: Configure Libreswan to use system crypto policy
+          ansible.builtin.lineinfile:
+            path: /etc/ipsec.conf
+            regexp: '^\s*include\s+/etc/crypto-policies/back-ends/libreswan\.config\b'
+            line: "include /etc/crypto-policies/back-ends/libreswan.config"
+            state: present
+          when: ipsec_conf_stat.stat.exists
+
+        - name: Check if /etc/ssh/sshd_config.d exists
+          ansible.builtin.stat:
+            path: /etc/ssh/sshd_config.d
+          register: sshd_conf_d_stat
+
+        - name: Harden SSHD via ComplianceAsCode drop-in
+          ansible.builtin.copy:
+            dest: /etc/ssh/sshd_config.d/01-complianceascode-reinforce-os-defaults.conf
+            owner: root
+            group: root
+            mode: "0600"
+            # Use -G (parse & evaluate config) instead of -t so validation works on
+            # workstations where sshd has never been started and has no host keys yet.
+            validate: /usr/sbin/sshd -G -f %s
+            content: |
+              # Managed by fedora-stig.yml (ComplianceAsCode workstation hardening)
+              PermitEmptyPasswords no
+              PermitRootLogin no
+              IgnoreRhosts yes
+              HostbasedAuthentication no
+              PermitUserEnvironment no
+              StrictModes yes
+              LogLevel VERBOSE
+              MaxAuthTries 4
+              MaxSessions 10
+              LoginGraceTime 60
+              GSSAPIAuthentication no
+              KerberosAuthentication no
+              ClientAliveInterval 300
+              ClientAliveCountMax 0
+              X11Forwarding no
+              MaxStartups 10:30:60
+          when: sshd_conf_d_stat.stat.isdir | default(false)
+          notify: Reload sshd
+
+        - name: Enforce password quality rules in /etc/security/pwquality.conf
+          ansible.builtin.lineinfile:
+            path: /etc/security/pwquality.conf
+            regexp: "{{ item.regexp }}"
+            line: "{{ item.line }}"
+            create: true
+            mode: "0644"
+          loop:
+            - { regexp: '^\s*#?\s*difok\s*=', line: "difok = 4" }
+            - { regexp: '^\s*#?\s*maxrepeat\s*=', line: "maxrepeat = 3" }
+            - { regexp: '^\s*#?\s*maxsequence\s*=', line: "maxsequence = 3" }
+            - { regexp: '^\s*#?\s*minclass\s*=', line: "minclass = 4" }
+            - { regexp: '^\s*#?\s*dictcheck\s*=', line: "dictcheck = 1" }
+            - { regexp: '^\s*#?\s*enforce_for_root\b', line: "enforce_for_root" }
+
+        - name: Harden account aging, umask, and hashing in /etc/login.defs
+          ansible.builtin.lineinfile:
+            path: /etc/login.defs
+            regexp: "{{ item.regexp }}"
+            line: "{{ item.line }}"
+          loop:
+            - { regexp: '^\s*#?\s*PASS_MAX_DAYS\b', line: "PASS_MAX_DAYS 365" }
+            - { regexp: '^\s*#?\s*PASS_MIN_DAYS\b', line: "PASS_MIN_DAYS 1" }
+            - { regexp: '^\s*#?\s*PASS_WARN_AGE\b', line: "PASS_WARN_AGE 7" }
+            - { regexp: '^\s*#?\s*UMASK\b', line: "UMASK 027" }
+            - { regexp: '^\s*#?\s*ENCRYPT_METHOD\b', line: "ENCRYPT_METHOD SHA512" }
+
+        - name: Apply workstation-safe kernel and network sysctl hardening
+          ansible.builtin.copy:
+            dest: /etc/sysctl.d/99-scap-hardening.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by fedora-stig.yml (ComplianceAsCode workstation hardening)
+              # Note: ip_forward / ipv6 forwarding and ipv6 accept_ra are intentionally
+              # omitted to preserve Docker, libvirt/KVM, and workstation SLAAC networking.
+              fs.suid_dumpable = 0
+              kernel.dmesg_restrict = 1
+              kernel.kptr_restrict = 2
+              kernel.randomize_va_space = 2
+              kernel.yama.ptrace_scope = 1
+              net.ipv4.conf.all.accept_source_route = 0
+              net.ipv4.conf.default.accept_source_route = 0
+              net.ipv4.conf.all.secure_redirects = 0
+              net.ipv4.conf.default.secure_redirects = 0
+              net.ipv4.conf.all.rp_filter = 1
+              net.ipv4.conf.default.rp_filter = 1
+              net.ipv4.conf.all.log_martians = 1
+              net.ipv4.conf.default.log_martians = 1
+              net.ipv4.icmp_echo_ignore_broadcasts = 1
+              net.ipv4.icmp_ignore_bogus_error_responses = 1
+              net.ipv4.tcp_syncookies = 1
+              net.ipv6.conf.all.accept_source_route = 0
+              net.ipv6.conf.default.accept_source_route = 0
+          notify: Reload sysctl
+
+        - name: Blacklist obsolete filesystem and network kernel modules
+          ansible.builtin.copy:
+            dest: /etc/modprobe.d/99-scap-blacklist.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by fedora-stig.yml (ComplianceAsCode workstation hardening)
+              # squashfs, udf, and usb-storage are intentionally not blacklisted.
+              install cramfs /bin/false
+              blacklist cramfs
+              install freevxfs /bin/false
+              blacklist freevxfs
+              install jffs2 /bin/false
+              blacklist jffs2
+              install hfs /bin/false
+              blacklist hfs
+              install hfsplus /bin/false
+              blacklist hfsplus
+              install dccp /bin/false
+              blacklist dccp
+              install sctp /bin/false
+              blacklist sctp
+              install rds /bin/false
+              blacklist rds
+              install tipc /bin/false
+              blacklist tipc
+              install atm /bin/false
+              blacklist atm
+              install can /bin/false
+              blacklist can
+
+        - name: Harden sudo with use_pty and dedicated logfile
+          ansible.builtin.copy:
+            dest: /etc/sudoers.d/99-scap-hardening
+            owner: root
+            group: root
+            mode: "0440"
+            validate: /usr/sbin/visudo -cf %s
+            content: |
+              # Managed by fedora-stig.yml (ComplianceAsCode workstation hardening)
+              Defaults use_pty
+              Defaults logfile="/var/log/sudo.log"
+
+        - name: Ensure systemd drop-in directories exist for journald and coredump
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+          loop:
+            - /etc/systemd/journald.conf.d
+            - /etc/systemd/coredump.conf.d
+
+        - name: Harden systemd-journald (persistent, compressed, no syslog forward)
+          ansible.builtin.copy:
+            dest: /etc/systemd/journald.conf.d/complianceascode_hardening.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              [Journal]
+              Compress=yes
+              Storage=persistent
+              ForwardToSyslog=no
+          notify: Restart systemd-journald
+
+        - name: Disable systemd-coredump storage and backtraces
+          ansible.builtin.copy:
+            dest: /etc/systemd/coredump.conf.d/complianceascode_hardening.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              [Coredump]
+              Storage=none
+              ProcessSizeMax=0
+
+        - name: Disable user core dumps via PAM limits
+          ansible.builtin.copy:
+            dest: /etc/security/limits.d/99-scap-coredump.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              * hard core 0
+
+        - name: Check if /etc/chrony.d exists
+          ansible.builtin.stat:
+            path: /etc/chrony.d
+          register: chrony_d_stat
+
+        - name: Configure chronyd as client-only without network control port
+          ansible.builtin.copy:
+            dest: /etc/chrony.d/99-scap-hardening.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by fedora-stig.yml (ComplianceAsCode workstation hardening)
+              port 0
+              cmdport 0
+          when: chrony_d_stat.stat.isdir | default(false)
+          notify: Restart chronyd
+
+        - name: Check existing cron paths
+          ansible.builtin.stat:
+            path: "{{ item.path }}"
+          loop:
+            - { path: /etc/crontab, mode: "0600" }
+            - { path: /etc/cron.hourly, mode: "0700" }
+            - { path: /etc/cron.daily, mode: "0700" }
+            - { path: /etc/cron.weekly, mode: "0700" }
+            - { path: /etc/cron.monthly, mode: "0700" }
+            - { path: /etc/cron.d, mode: "0700" }
+          register: cron_path_stats
+
+        - name: Restrict permissions on cron files and directories
+          ansible.builtin.file:
+            path: "{{ item.item.path }}"
+            owner: root
+            group: root
+            mode: "{{ item.item.mode }}"
+          loop: "{{ cron_path_stats.results }}"
+          when: item.stat.exists
+
+        - name: Enforce cron.allow and at.allow and remove deny files
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: "{{ item.state }}"
+            owner: "{{ item.owner | default(omit) }}"
+            group: "{{ item.group | default(omit) }}"
+            mode: "{{ item.mode | default(omit) }}"
+          loop:
+            - { path: /etc/cron.allow, state: touch, owner: root, group: root, mode: "0640" }
+            - { path: /etc/at.allow, state: touch, owner: root, group: root, mode: "0640" }
+            - { path: /etc/cron.deny, state: absent }
+            - { path: /etc/at.deny, state: absent }
+
+        - name: Restrict home directory permissions to 0750
+          ansible.builtin.file:
+            path: "{{ user_home }}"
+            mode: "0750"
+
+        - name: Check if /etc/dconf/db exists
+          ansible.builtin.stat:
+            path: /etc/dconf/db
+          register: dconf_db_stat
+
+        - name: Configure GNOME dconf screensaver lock policy
+          when:
+            - apply_scap_dconf_locks | bool
+            - dconf_db_stat.stat.isdir | default(false)
+          block:
+            - name: Ensure dconf local.d and locks directories exist
+              ansible.builtin.file:
+                path: "{{ item }}"
+                state: directory
+                owner: root
+                group: root
+                mode: "0755"
+              loop:
+                - /etc/dconf/db/local.d
+                - /etc/dconf/db/local.d/locks
+
+            - name: Set GNOME idle delay and screen lock in dconf
+              ansible.builtin.copy:
+                dest: /etc/dconf/db/local.d/00-security-settings
+                owner: root
+                group: root
+                mode: "0644"
+                content: |
+                  [org/gnome/desktop/session]
+                  idle-delay=uint32 900
+
+                  [org/gnome/desktop/screensaver]
+                  lock-enabled=true
+                  lock-delay=uint32 0
+              notify: Update dconf database
+
+            - name: Lock GNOME idle delay and screen lock settings in dconf
+              ansible.builtin.copy:
+                dest: /etc/dconf/db/local.d/locks/00-security-settings
+                owner: root
+                group: root
+                mode: "0644"
+                content: |
+                  /org/gnome/desktop/session/idle-delay
+                  /org/gnome/desktop/screensaver/lock-enabled
+                  /org/gnome/desktop/screensaver/lock-delay
+              notify: Update dconf database
+
+        - name: Set GRUB2 bootloader password (opt-in via grub2_password_hash)
+          ansible.builtin.copy:
+            dest: /boot/grub2/user.cfg
+            owner: root
+            group: root
+            mode: "0600"
+            content: |
+              GRUB2_PASSWORD={{ grub2_password_hash }}
+          when: grub2_password_hash | length > 0
+          tags: [apply, scap, grub2]
+
+    # =========================================================================
+    # 3. Experimental IL5 STIG Rules (opt-in: -e apply_experimental_stigs=true)
     # =========================================================================
     - name: Apply experimental norootlogin STIG rule
       become: true
@@ -111,7 +540,7 @@
       tags: [apply]
 
     # =========================================================================
-    # 3. Compliance Verification & Markdown Report (runnable via --tags report)
+    # 4. Compliance Verification & Markdown Report (runnable via --tags report)
     # =========================================================================
     - name: Verify P1 STIG compliance and generate report
       tags: [report, verify]
@@ -205,6 +634,36 @@
           register: dod_certs_find
           check_mode: false
 
+        - name: Gather RPM package facts for compliance verification
+          ansible.builtin.package_facts:
+            manager: rpm
+          failed_when: false
+          check_mode: false
+
+        - name: Read /etc/dnf/dnf.conf for SCAP verification
+          ansible.builtin.slurp:
+            src: /etc/dnf/dnf.conf
+          register: dnf_conf_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Stat ComplianceAsCode hardening drop-ins
+          become: true
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - /etc/ssh/sshd_config.d/01-complianceascode-reinforce-os-defaults.conf
+            - /etc/sysctl.d/99-scap-hardening.conf
+            - /etc/modprobe.d/99-scap-blacklist.conf
+            - /etc/sudoers.d/99-scap-hardening
+            - /etc/systemd/journald.conf.d/complianceascode_hardening.conf
+            - /etc/systemd/coredump.conf.d/complianceascode_hardening.conf
+            - /etc/dconf/db/local.d/00-security-settings
+            - /boot/grub2/user.cfg
+          register: scap_files_stat
+          failed_when: false
+          check_mode: false
+
         - name: Evaluate compliance check results
           ansible.builtin.set_fact:
             stig_eval: >-
@@ -245,6 +704,47 @@
               {%- set luks_pass = luks_lines | length > 0 -%}
               {%- set dod_files = dod_certs_find.files | default([]) | map(attribute='path') | map('basename') | sort | list -%}
               {%- set dod_pass = dod_files | length > 0 -%}
+              {%- set oscap_pkgs = (ansible_facts.packages | default({})).get('openscap-scanner', []) -%}
+              {%- set oscap_pass = oscap_pkgs | length > 0 -%}
+              {%- set oscap_ev = (
+                'openscap-scanner-' ~ oscap_pkgs[0].version ~ '-' ~ oscap_pkgs[0].release
+                if oscap_pass
+                else 'openscap-scanner not installed'
+              ) -%}
+              {%- set appgate_pkgs = (ansible_facts.packages | default({})).get('appgate', []) -%}
+              {%- set appgate_pkg_ok = appgate_pkgs | length > 0 -%}
+              {%- set appgate_svc = (ansible_facts.services | default({})).get('appgatedriver.service', {}) -%}
+              {%- set appgate_svc_state = appgate_svc.state | default('unknown') -%}
+              {%- set appgate_svc_status = appgate_svc.status | default('unknown') -%}
+              {%- set appgate_pass = appgate_pkg_ok and (appgate_svc_status == 'enabled' or appgate_svc_state == 'running') -%}
+              {%- set appgate_ev = (
+                'appgate-' ~ appgate_pkgs[0].version ~ '-' ~ appgate_pkgs[0].release
+                ~ '; appgatedriver.service state=' ~ appgate_svc_state ~ ', status=' ~ appgate_svc_status
+                if appgate_pkg_ok
+                else 'appgate package not installed'
+              ) -%}
+              {%- set dnf_text = (dnf_conf_raw.content | b64decode) if dnf_conf_raw.content is defined else '' -%}
+              {%- set dnf_gpg_pass = (dnf_text | regex_search('(?m)^\\s*gpgcheck\\s*=\\s*(1|[Tt]rue)\\b')) is not none -%}
+              {%- set xdmcp_pass = (gdm_text | regex_search('(?ms)^\\[xdmcp\\][^\\[]*^Enable\\s*=\\s*[Ff]alse\\b')) is not none -%}
+              {%- set scap_map = {} -%}
+              {%- set scap_perm = {} -%}
+              {%- for r in scap_files_stat.results | default([]) -%}
+                {%- set _ = scap_map.update({r.item: ((r.stat.exists | default(false)) if (r.stat is defined) else false)}) -%}
+                {%- set _ = scap_perm.update({r.item: (r.failed | default(false))}) -%}
+              {%- endfor -%}
+              {%- set sshd_scap_pass = scap_map.get('/etc/ssh/sshd_config.d/01-complianceascode-reinforce-os-defaults.conf', false) -%}
+              {%- set sshd_scap_perm = scap_perm.get('/etc/ssh/sshd_config.d/01-complianceascode-reinforce-os-defaults.conf', false) -%}
+              {%- set sysctl_scap_pass = scap_map.get('/etc/sysctl.d/99-scap-hardening.conf', false) -%}
+              {%- set modprobe_scap_pass = scap_map.get('/etc/modprobe.d/99-scap-blacklist.conf', false) -%}
+              {%- set sudo_scap_pass = scap_map.get('/etc/sudoers.d/99-scap-hardening', false) -%}
+              {%- set sudo_scap_perm = scap_perm.get('/etc/sudoers.d/99-scap-hardening', false) -%}
+              {%- set journal_core_pass = (
+                scap_map.get('/etc/systemd/journald.conf.d/complianceascode_hardening.conf', false)
+                and scap_map.get('/etc/systemd/coredump.conf.d/complianceascode_hardening.conf', false)
+              ) -%}
+              {%- set dconf_scap_pass = scap_map.get('/etc/dconf/db/local.d/00-security-settings', false) -%}
+              {%- set grub_pw_pass = scap_map.get('/boot/grub2/user.cfg', false) -%}
+              {%- set grub_pw_perm = scap_perm.get('/boot/grub2/user.cfg', false) -%}
               {%- set autologin_ev = (
                 'AutomaticLoginEnable=False in /etc/gdm/custom.conf [daemon]'
                 if autologin_pass
@@ -280,6 +780,25 @@
                 (dod_files | length | string) ~ ' anchor(s): ' ~ (dod_files | join(', '))
                 if dod_pass
                 else 'no DoD CA files found in /etc/pki/ca-trust/source/anchors'
+              ) -%}
+              {%- set sshd_scap_ev = (
+                '/etc/ssh/sshd_config.d/01-complianceascode-reinforce-os-defaults.conf'
+                if sshd_scap_pass
+                else ('requires --become to stat /etc/ssh/sshd_config.d' if sshd_scap_perm else 'missing drop-in')
+              ) -%}
+              {%- set sudo_scap_ev = (
+                '/etc/sudoers.d/99-scap-hardening'
+                if sudo_scap_pass
+                else ('requires --become to stat /etc/sudoers.d' if sudo_scap_perm else 'missing /etc/sudoers.d/99-scap-hardening')
+              ) -%}
+              {%- set grub_pw_ev = (
+                '/boot/grub2/user.cfg present'
+                if grub_pw_pass
+                else (
+                  'not set (pass -e grub2_password_hash=... to enable)'
+                  if (grub2_password_hash | length == 0)
+                  else ('requires --become to stat /boot/grub2' if grub_pw_perm else 'missing /boot/grub2/user.cfg')
+                )
               ) -%}
               {%- set p1_checks = [
                 {
@@ -359,6 +878,85 @@
                   'passed': dod_pass,
                   'status': 'PASS' if dod_pass else 'WARN',
                   'evidence': dod_ev
+                },
+                {
+                  'id': 'oscap',
+                  'rule': 'OpenSCAP scanner installed (openscap-scanner)',
+                  'passed': oscap_pass,
+                  'status': 'PASS' if oscap_pass else 'WARN',
+                  'evidence': oscap_ev
+                },
+                {
+                  'id': 'appgate',
+                  'rule': 'Appgate SDP client installed and driver enabled',
+                  'passed': appgate_pass,
+                  'status': 'PASS' if appgate_pass else 'WARN',
+                  'evidence': appgate_ev
+                }
+              ] -%}
+              {%- set scap_checks = [
+                {
+                  'id': 'dnf_gpgcheck',
+                  'rule': 'DNF gpgcheck=1 enabled globally',
+                  'passed': dnf_gpg_pass,
+                  'status': 'PASS' if dnf_gpg_pass else 'FAIL',
+                  'evidence': 'gpgcheck=1 in /etc/dnf/dnf.conf' if dnf_gpg_pass else 'gpgcheck=1 not set in /etc/dnf/dnf.conf'
+                },
+                {
+                  'id': 'gdm_no_xdmcp',
+                  'rule': 'GDM XDMCP disabled',
+                  'passed': xdmcp_pass,
+                  'status': 'PASS' if xdmcp_pass else 'FAIL',
+                  'evidence': '[xdmcp] Enable=false in /etc/gdm/custom.conf' if xdmcp_pass else '[xdmcp] Enable=false not set in /etc/gdm/custom.conf'
+                },
+                {
+                  'id': 'sshd_hardening',
+                  'rule': 'SSHD ComplianceAsCode drop-in present',
+                  'passed': sshd_scap_pass,
+                  'status': 'PASS' if sshd_scap_pass else ('UNKNOWN' if sshd_scap_perm else 'FAIL'),
+                  'evidence': sshd_scap_ev
+                },
+                {
+                  'id': 'sysctl_hardening',
+                  'rule': 'Workstation-safe sysctl hardening present',
+                  'passed': sysctl_scap_pass,
+                  'status': 'PASS' if sysctl_scap_pass else 'FAIL',
+                  'evidence': '/etc/sysctl.d/99-scap-hardening.conf' if sysctl_scap_pass else 'missing /etc/sysctl.d/99-scap-hardening.conf'
+                },
+                {
+                  'id': 'modprobe_blacklist',
+                  'rule': 'Obsolete kernel modules blacklisted',
+                  'passed': modprobe_scap_pass,
+                  'status': 'PASS' if modprobe_scap_pass else 'FAIL',
+                  'evidence': '/etc/modprobe.d/99-scap-blacklist.conf' if modprobe_scap_pass else 'missing /etc/modprobe.d/99-scap-blacklist.conf'
+                },
+                {
+                  'id': 'sudo_hardening',
+                  'rule': 'Sudo use_pty and logfile configured',
+                  'passed': sudo_scap_pass,
+                  'status': 'PASS' if sudo_scap_pass else ('UNKNOWN' if sudo_scap_perm else 'FAIL'),
+                  'evidence': sudo_scap_ev
+                },
+                {
+                  'id': 'journald_coredump',
+                  'rule': 'Journald persistent/compressed and coredumps disabled',
+                  'passed': journal_core_pass,
+                  'status': 'PASS' if journal_core_pass else 'FAIL',
+                  'evidence': 'journald & coredump drop-ins present' if journal_core_pass else 'missing journald or coredump drop-in'
+                },
+                {
+                  'id': 'dconf_screensaver',
+                  'rule': 'GNOME dconf screensaver idle/lock policy',
+                  'passed': dconf_scap_pass,
+                  'status': 'PASS' if dconf_scap_pass else 'FAIL',
+                  'evidence': '/etc/dconf/db/local.d/00-security-settings' if dconf_scap_pass else 'missing dconf screensaver policy'
+                },
+                {
+                  'id': 'grub2_password',
+                  'rule': 'GRUB2 bootloader password (/boot/grub2/user.cfg)',
+                  'passed': grub_pw_pass,
+                  'status': 'PASS' if grub_pw_pass else ('OPT-OUT' if (grub2_password_hash | length == 0) else ('UNKNOWN' if grub_pw_perm else 'FAIL')),
+                  'evidence': grub_pw_ev
                 }
               ] -%}
               {%- set p1_passed = p1_checks | selectattr('passed') | list | length -%}
@@ -371,6 +969,8 @@
               ) -%}
               {%- set posture_passed = posture_checks | selectattr('passed') | list | length -%}
               {%- set posture_total = posture_checks | length -%}
+              {%- set scap_passed = scap_checks | selectattr('passed') | list | length -%}
+              {%- set scap_total = scap_checks | length -%}
               {{ {
                 'p1_checks': p1_checks,
                 'p1_passed': p1_passed,
@@ -380,7 +980,11 @@
                 'p1_verdict': p1_verdict,
                 'posture_checks': posture_checks,
                 'posture_passed': posture_passed,
-                'posture_total': posture_total
+                'posture_total': posture_total,
+                'scap_checks': scap_checks,
+                'scap_passed': scap_passed,
+                'scap_total': scap_total,
+                'luks_pass': luks_pass
               } }}
           check_mode: false
 
@@ -394,6 +998,7 @@
               - **Kernel:** {{ ansible_facts['kernel'] }}
               - **P1 STIG Score:** **{{ stig_eval.p1_passed }}/{{ stig_eval.p1_total }} ({{ stig_eval.p1_pct }}%)** — **{{ stig_eval.p1_verdict }}**
               - **Workstation Posture:** **{{ stig_eval.posture_passed }}/{{ stig_eval.posture_total }}** passing
+              - **ComplianceAsCode SCAP Hardening:** **{{ stig_eval.scap_passed }}/{{ stig_eval.scap_total }}** passing
 
               ## 1. Platform One STIG Checks (`apply-p1-stig.sh`)
 
@@ -413,6 +1018,23 @@
               {% for c in stig_eval.posture_checks %}
               | `{{ c.id }}` | {{ c.rule }} | **{{ c.status }}** | {{ c.evidence }} |
               {% endfor %}
+
+              ## 3. ComplianceAsCode SCAP Hardening Checks
+
+              | Check ID | Control | Status | Evidence |
+              | :--- | :--- | :--- | :--- |
+              {% for c in stig_eval.scap_checks %}
+              | `{{ c.id }}` | {{ c.rule }} | **{{ c.status }}** | {{ c.evidence }} |
+              {% endfor %}
+              {% if not stig_eval.luks_pass %}
+
+              ## 4. Fresh Install Notes (LUKS & Partitioning)
+
+              LUKS full-disk encryption is not active on this host. If you perform a fresh Fedora install,
+              enable **Encrypt my data (LUKS2)** in Anaconda and consider separate encrypted
+              subvolumes/partitions for `/home`, `/var`, `/var/log`, `/var/log/audit`, and `/var/tmp`
+              to satisfy SCAP partitioning controls alongside LUKS.
+              {% endif %}
           check_mode: false
 
         - name: Check if report output directory exists

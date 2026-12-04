@@ -56,3 +56,4 @@ repos:
     rev: v26.8.0
     hooks:
       - id: ansible-lint
+        language_version: python3
