@@ -664,6 +664,45 @@
           failed_when: false
           check_mode: false
 
+        - name: Check oo7-daemon user unit state (Appgate SDP keyring compatibility) # noqa: command-instead-of-module
+          ansible.builtin.command:
+            cmd: systemctl --user is-enabled oo7-daemon.service
+          register: oo7_enabled_cmd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Check gnome-keyring-daemon user unit state # noqa: command-instead-of-module
+          ansible.builtin.command:
+            cmd: systemctl --user is-active gnome-keyring-daemon.service
+          register: gk_active_cmd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Check current D-Bus owner of org.freedesktop.secrets
+          ansible.builtin.command:
+            cmd: busctl --user status org.freedesktop.secrets
+          register: secrets_bus_cmd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Read /etc/fstab for mount point and option verification
+          ansible.builtin.slurp:
+            src: /etc/fstab
+          register: fstab_raw
+          failed_when: false
+          check_mode: false
+
+        - name: Query live mount points and options via findmnt
+          ansible.builtin.command:
+            cmd: findmnt -rn -o TARGET,OPTIONS
+          register: findmnt_cmd
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
         - name: Evaluate compliance check results
           ansible.builtin.set_fact:
             stig_eval: >-
@@ -722,6 +761,83 @@
                 ~ '; appgatedriver.service state=' ~ appgate_svc_state ~ ', status=' ~ appgate_svc_status
                 if appgate_pkg_ok
                 else 'appgate package not installed'
+              ) -%}
+              {%- set oo7_state = oo7_enabled_cmd.stdout | default('') | trim -%}
+              {%- set oo7_masked_ok = oo7_state in ['masked', 'masked-runtime', 'not-found', ''] -%}
+              {%- set gk_state = gk_active_cmd.stdout | default('unknown') | trim -%}
+              {%- set gk_active_ok = gk_state == 'active' -%}
+              {%- set secrets_comm_matches = (secrets_bus_cmd.stdout | default('')) | regex_findall('(?m)^Comm=(\\S+)') -%}
+              {%- set secrets_comm = secrets_comm_matches[0] if (secrets_comm_matches | length > 0) else 'unavailable' -%}
+              {%- set secrets_owner_ok = (secrets_comm == 'unavailable') or ('gnome-keyring' in secrets_comm) -%}
+              {%- set secret_service_pass = oo7_masked_ok and gk_active_ok and secrets_owner_ok -%}
+              {%- set secret_service_ev = (
+                'oo7-daemon=' ~ (oo7_state or 'not-found')
+                ~ '; gnome-keyring-daemon=' ~ gk_state
+                ~ '; org.freedesktop.secrets=' ~ secrets_comm
+              ) -%}
+              {%- set fstab_text = (fstab_raw.content | b64decode) if fstab_raw.content is defined else '' -%}
+              {%- set fstab_opts = {} -%}
+              {%- for raw_line in fstab_text.splitlines() -%}
+                {%- set line = raw_line | trim -%}
+                {%- if (line | length > 0) and (not line.startswith('#')) -%}
+                  {%- set parts = line.split() -%}
+                  {%- if parts | length >= 4 -%}
+                    {%- set _ = fstab_opts.update({parts[1]: parts[3].split(',')}) -%}
+                  {%- endif -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {%- set live_opts = {} -%}
+              {%- for raw_line in findmnt_cmd.stdout_lines | default([]) -%}
+                {%- set parts = raw_line.split() -%}
+                {%- if parts | length >= 2 -%}
+                  {%- set _ = live_opts.update({parts[0]: parts[1].split(',')}) -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {%- set required_fstab_mounts = ['/boot', '/boot/efi', '/home', '/var', '/var/log', '/var/log/audit', '/var/tmp', '/dev/shm'] -%}
+              {%- set required_live_mounts = ['/boot', '/boot/efi', '/home', '/var', '/var/log', '/var/log/audit', '/var/tmp', '/tmp', '/dev/shm'] -%}
+              {%- set missing_fstab_mounts = required_fstab_mounts | reject('in', fstab_opts) | list -%}
+              {%- set missing_live_mounts = required_live_mounts | reject('in', live_opts) | list -%}
+              {%- set mount_points_pass = (missing_fstab_mounts | length == 0) and (missing_live_mounts | length == 0) -%}
+              {%- set mount_points_ev = (
+                'all 9 required mount points present in /etc/fstab and live mounts'
+                if mount_points_pass
+                else (
+                  (('missing in /etc/fstab: ' ~ (missing_fstab_mounts | join(', '))) if (missing_fstab_mounts | length > 0) else '')
+                  ~ ('; ' if ((missing_fstab_mounts | length > 0) and (missing_live_mounts | length > 0)) else '')
+                  ~ (('missing live: ' ~ (missing_live_mounts | join(', '))) if (missing_live_mounts | length > 0) else '')
+                )
+              ) -%}
+              {%- set mount_opt_reqs = [
+                {'mp': '/boot', 'opts': ['nodev', 'nosuid'], 'check_fstab': true},
+                {'mp': '/boot/efi', 'opts': ['nodev', 'nosuid', 'noexec'], 'check_fstab': true},
+                {'mp': '/home', 'opts': ['nodev', 'nosuid'], 'check_fstab': true},
+                {'mp': '/var', 'opts': ['nodev', 'nosuid'], 'check_fstab': true},
+                {'mp': '/var/log', 'opts': ['nodev', 'nosuid', 'noexec'], 'check_fstab': true},
+                {'mp': '/var/log/audit', 'opts': ['nodev', 'nosuid', 'noexec'], 'check_fstab': true},
+                {'mp': '/var/tmp', 'opts': ['nodev', 'nosuid', 'noexec'], 'check_fstab': true},
+                {'mp': '/dev/shm', 'opts': ['nodev', 'nosuid', 'noexec'], 'check_fstab': true},
+                {'mp': '/tmp', 'opts': ['nodev', 'nosuid'], 'check_fstab': false}
+              ] -%}
+              {%- set mount_opt_gaps = [] -%}
+              {%- for req in mount_opt_reqs -%}
+                {%- if req.check_fstab -%}
+                  {%- set f_cur = fstab_opts.get(req.mp, []) -%}
+                  {%- set f_miss = req.opts | reject('in', f_cur) | list -%}
+                  {%- if f_miss | length > 0 -%}
+                    {%- set _ = mount_opt_gaps.append(req.mp ~ ' fstab missing [' ~ (f_miss | join(',')) ~ ']') -%}
+                  {%- endif -%}
+                {%- endif -%}
+                {%- set l_cur = live_opts.get(req.mp, []) -%}
+                {%- set l_miss = req.opts | reject('in', l_cur) | list -%}
+                {%- if l_miss | length > 0 -%}
+                  {%- set _ = mount_opt_gaps.append(req.mp ~ ' live missing [' ~ (l_miss | join(',')) ~ ']') -%}
+                {%- endif -%}
+              {%- endfor -%}
+              {%- set mount_options_pass = mount_opt_gaps | length == 0 -%}
+              {%- set mount_options_ev = (
+                'all required nodev/nosuid/noexec options present in /etc/fstab and live mounts'
+                if mount_options_pass
+                else (mount_opt_gaps | join('; '))
               ) -%}
               {%- set dnf_text = (dnf_conf_raw.content | b64decode) if dnf_conf_raw.content is defined else '' -%}
               {%- set dnf_gpg_pass = (dnf_text | regex_search('(?m)^\\s*gpgcheck\\s*=\\s*(1|[Tt]rue)\\b')) is not none -%}
@@ -892,6 +1008,13 @@
                   'passed': appgate_pass,
                   'status': 'PASS' if appgate_pass else 'WARN',
                   'evidence': appgate_ev
+                },
+                {
+                  'id': 'secret_service',
+                  'rule': 'Secret Service uses gnome-keyring-daemon (oo7-daemon masked for Appgate SDP)',
+                  'passed': secret_service_pass,
+                  'status': 'PASS' if secret_service_pass else 'WARN',
+                  'evidence': secret_service_ev
                 }
               ] -%}
               {%- set scap_checks = [
@@ -957,6 +1080,20 @@
                   'passed': grub_pw_pass,
                   'status': 'PASS' if grub_pw_pass else ('OPT-OUT' if (grub2_password_hash | length == 0) else ('UNKNOWN' if grub_pw_perm else 'FAIL')),
                   'evidence': grub_pw_ev
+                },
+                {
+                  'id': 'mount_points',
+                  'rule': 'Dedicated STIG/SCAP mount points (/boot, /boot/efi, /home, /var*, /tmp, /dev/shm)',
+                  'passed': mount_points_pass,
+                  'status': 'PASS' if mount_points_pass else 'FAIL',
+                  'evidence': mount_points_ev
+                },
+                {
+                  'id': 'mount_options',
+                  'rule': 'Hardened /etc/fstab and live mount options (nodev/nosuid/noexec)',
+                  'passed': mount_options_pass,
+                  'status': 'PASS' if mount_options_pass else 'FAIL',
+                  'evidence': mount_options_ev
                 }
               ] -%}
               {%- set p1_passed = p1_checks | selectattr('passed') | list | length -%}
