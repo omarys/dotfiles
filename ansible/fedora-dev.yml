@@ -512,6 +512,7 @@
     # =========================================================================
     - name: 8. Configure SmartCard (CAC) and DoD Certificates
       become: true
+      tags: [smartcard, cac]
       block:
         - name: Configure OpenSC to use PIV-II driver without probing incompatible applets
           ansible.builtin.copy:
@@ -528,6 +529,7 @@
                       # The pinpad is disabled by default,
                       # because of many broken readers out there
                       enable_pinpad = false;
+                      disconnect_action = leave;
                   }
               }
               # the pkcs15-init is used for card initialization when the file caching
@@ -539,14 +541,22 @@
               }
           register: opensc_conf
 
-        - name: Prevent USB autosuspend on Alcor Link AK9563 SmartCard reader
+        - name: Prevent USB autosuspend on SmartCard readers and dock USB hubs
           ansible.builtin.copy:
             dest: /etc/udev/rules.d/99-alcor-smartcard.rules
             owner: root
             group: root
             mode: "0644"
             content: |
-              ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="2ce3", ATTR{idProduct}=="9563", ATTR{power/control}="on"
+              # Prevent USB autosuspend on Alcor Link AK9563 SmartCard reader
+              ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="2ce3", ATTR{idProduct}=="9563", ATTR{power/control}="on", ATTR{power/autosuspend}="-1"
+              # Prevent USB autosuspend on any USB CCID SmartCard reader (interface class 0x0b)
+              ACTION=="add|change", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="0b", TEST=="../power/control", ATTR{../power/control}="on"
+              ACTION=="add|change", SUBSYSTEM=="usb", ATTR{bInterfaceClass}=="0b", TEST=="../power/autosuspend", ATTR{../power/autosuspend}="-1"
+              # Prevent USB autosuspend on USB-C dock upstream hubs so downstream CAC reader stays powered
+              ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="5411", ATTR{power/control}="on", ATTR{power/autosuspend}="-1"
+              ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="0411", ATTR{power/control}="on", ATTR{power/autosuspend}="-1"
+              ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="1a40", ATTR{idProduct}=="0101", ATTR{power/control}="on", ATTR{power/autosuspend}="-1"
           register: alcor_udev
 
         - name: Reload udev rules for SmartCard reader # noqa: no-handler
@@ -557,21 +567,46 @@
 
         - name: Trigger udev rules for SmartCard reader # noqa: no-handler
           ansible.builtin.command:
-            cmd: udevadm trigger
+            cmd: udevadm trigger --subsystem-match=usb
           changed_when: true
           when: alcor_udev.changed
 
-        - name: Enable and start PC/SC Smart Card Daemon
+        - name: Ensure pcscd systemd drop-in directory exists
+          ansible.builtin.file:
+            path: /etc/systemd/system/pcscd.service.d
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Keep pcscd running continuously without idle auto-exit
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/pcscd.service.d/no-auto-exit.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              [Service]
+              ExecStart=
+              ExecStart=/usr/bin/pcscd --foreground $PCSCD_ARGS
+          register: pcscd_override
+
+        - name: Enable and start PC/SC Smart Card Daemon socket and service
           ansible.builtin.systemd:
-            name: pcscd.socket
+            name: "{{ item }}"
             enabled: true
             state: started
+            daemon_reload: "{{ pcscd_override.changed }}"
+          loop:
+            - pcscd.socket
+            - pcscd.service
 
-        - name: Restart pcscd when OpenSC config changes # noqa: no-handler
+        - name: Restart pcscd when OpenSC or systemd config changes # noqa: no-handler
           ansible.builtin.systemd:
             name: pcscd.service
             state: restarted
-          when: opensc_conf.changed
+            daemon_reload: true
+          when: opensc_conf.changed or pcscd_override.changed
 
         - name: Ensure Firefox policies directory exists
           ansible.builtin.file:
@@ -646,3 +681,109 @@
         scope: user
         enabled: true
         state: started
+
+    # =========================================================================
+    # 9. Framework 13 Docked / Clamshell Usability
+    # =========================================================================
+    - name: 9. Configure Framework 13 Docked Usability
+      become: true
+      tags: [docked]
+      block:
+        - name: Install lid-state helper for PAM fingerprint bypass
+          ansible.builtin.copy:
+            dest: /usr/local/bin/lid-is-open
+            owner: root
+            group: root
+            mode: "0755"
+            content: |
+              #!/bin/sh
+              # Exit 0 if laptop lid is open (or no ACPI lid device exists); exit 1 if closed.
+              for lid in /proc/acpi/button/lid/*/state; do
+                  [ -r "$lid" ] || continue
+                  grep -q "closed" "$lid" && exit 1
+              done
+              exit 0
+
+        - name: Create custom authselect profile for lid-aware fingerprint auth
+          ansible.builtin.command:
+            cmd: authselect create-profile local-lid-fprint --base-on local
+            creates: /etc/authselect/custom/local-lid-fprint
+
+        - name: Skip pam_fprintd in system-auth when laptop lid is closed
+          ansible.builtin.lineinfile:
+            path: /etc/authselect/custom/local-lid-fprint/system-auth
+            regexp: 'pam_exec\.so.*lid-is-open'
+            insertbefore: '^auth\s+sufficient\s+pam_fprintd\.so'
+            line: 'auth        [success=ignore default=1]           pam_exec.so quiet /usr/local/bin/lid-is-open   {include if "with-fingerprint"}'
+          register: authselect_sys_tmpl
+
+        - name: Skip pam_fprintd in fingerprint-auth when laptop lid is closed
+          ansible.builtin.lineinfile:
+            path: /etc/authselect/custom/local-lid-fprint/fingerprint-auth
+            regexp: 'pam_exec\.so.*lid-is-open'
+            insertbefore: '^auth\s+\[success=done default=bad\]\s+pam_fprintd\.so'
+            line: 'auth        requisite                                    pam_exec.so quiet /usr/local/bin/lid-is-open'
+          register: authselect_fprint_tmpl
+
+        - name: Check current authselect profile and features
+          ansible.builtin.command:
+            cmd: authselect current --raw
+          register: authselect_state
+          changed_when: false
+          check_mode: false
+
+        - name: Activate custom lid-aware authselect profile preserving enabled features
+          ansible.builtin.command:
+            argv: >-
+              {{ ['authselect', 'select', 'custom/local-lid-fprint']
+                 + (authselect_state.stdout.split()[1:] if (authselect_state.stdout | default('') | trim | length > 0) else [])
+                 + ['--force'] }}
+          when: >-
+            (authselect_state.stdout.split() | first | default('')) != 'custom/local-lid-fprint'
+          changed_when: true
+
+        - name: Apply authselect template updates # noqa: no-handler
+          ansible.builtin.command:
+            cmd: authselect apply-changes
+          when:
+            - (authselect_state.stdout.split() | first | default('')) == 'custom/local-lid-fprint'
+            - authselect_sys_tmpl.changed or authselect_fprint_tmpl.changed
+          changed_when: true
+
+        - name: Ensure systemd logind drop-in directory exists
+          ansible.builtin.file:
+            path: /etc/systemd/logind.conf.d
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Ignore lid switch when docked or on external power
+          ansible.builtin.copy:
+            dest: /etc/systemd/logind.conf.d/docked.conf
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              [Login]
+              HandleLidSwitchDocked=ignore
+              HandleLidSwitchExternalPower=ignore
+
+    - name: Check GNOME AC idle suspend setting
+      become: false
+      tags: [docked]
+      ansible.builtin.command:
+        cmd: gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type
+      register: gnome_ac_sleep
+      changed_when: false
+      failed_when: false
+
+    - name: Disable GNOME automatic suspend on AC power
+      become: false
+      tags: [docked]
+      ansible.builtin.command:
+        cmd: gsettings set org.gnome.settings-daemon.plugins.power sleep-inactive-ac-type 'nothing'
+      when:
+        - gnome_ac_sleep.rc == 0
+        - gnome_ac_sleep.stdout | trim != "'nothing'"
+      changed_when: true
