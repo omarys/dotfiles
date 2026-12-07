@@ -11,9 +11,19 @@ delete_after_read = false
 
 [labrador]
 providers = [
-    "novelarchive",
-    "novelping",
+    "mangadistrict",
+    "mangakatana",
+    "webtoons",
+    "weebcentral",
 ]
 
 [komikku.sources]
 "Weeb Central" = "https://weebcentral.com/"
+"Mangakakalot" = "https://www.mangakakalot.gg/"
+"ReadComicOnline" = "https://readcomiconline.li/"
+"Mangago" = "https://www.mangago.me/"
+"MangaHub" = "https://mangahub.io/"
+"WebtoonXYZ" = "https://www.webtoon.xyz/"
+"Mangaforfree.com" = "https://mangaforfree.com/"
+"Toonily" = "https://toonily.com/"
+"MangaFire" = "https://mangafire.to/"
