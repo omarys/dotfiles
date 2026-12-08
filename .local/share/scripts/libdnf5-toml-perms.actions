@@ -1,0 +1,18 @@
+# libdnf5-plugin-actions rule: keep libdnf5 system-state TOML files world-readable
+#
+# Why:
+#   Under a restrictive root umask (e.g., 0027), dnf5 writes /usr/lib/sysimage/libdnf5/*.toml
+#   with mode 0640 (root:root), causing non-root `yum`/`dnf list installed` checks
+#   (including AppGate SDP Linux compliance scripts) to fail.
+#
+# Prerequisite:
+#   sudo dnf install -y libdnf5-plugin-actions
+#
+# Install path (copy this file to):
+#   /etc/dnf/libdnf5-plugins/actions.d/libdnf5-toml-perms.actions
+#
+# Example:
+#   sudo install -D -m 0644 ~/.dotfiles/.local/share/scripts/libdnf5-toml-perms.actions \
+#     /etc/dnf/libdnf5-plugins/actions.d/libdnf5-toml-perms.actions
+
+post_transaction::::/usr/bin/find /usr/lib/sysimage/libdnf5 -maxdepth 1 -name *.toml -exec /usr/bin/chmod 0644 {} +
