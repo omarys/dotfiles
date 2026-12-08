@@ -10,20 +10,15 @@ chapter_stale_hours = 24
 delete_after_read = false
 
 [labrador]
-providers = [
-    "mangadistrict",
-    "mangakatana",
-    "webtoons",
-    "weebcentral",
-]
+providers = []
 
 [komikku.sources]
-"Weeb Central" = "https://weebcentral.com/"
-"Mangakakalot" = "https://www.mangakakalot.gg/"
-"ReadComicOnline" = "https://readcomiconline.li/"
-"Mangago" = "https://www.mangago.me/"
-"MangaHub" = "https://mangahub.io/"
-"WebtoonXYZ" = "https://www.webtoon.xyz/"
 "Mangaforfree.com" = "https://mangaforfree.com/"
-"Toonily" = "https://toonily.com/"
-"MangaFire" = "https://mangafire.to/"
+MangaHub = "https://mangahub.io/"
+Mangakakalot = "https://www.mangakakalot.gg/"
+Toonily = "https://toonily.com/"
+Mangago = "https://www.mangago.me/"
+WebtoonXYZ = "https://www.webtoon.xyz/"
+MangaFire = "https://mangafire.to/"
+"Weeb Central" = "https://weebcentral.com/"
+ReadComicOnline = "https://readcomiconline.li/"
