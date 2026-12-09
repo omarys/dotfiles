@@ -34,62 +34,70 @@ run = 'preview-git'
 # Git Diffs & Patches via delta
 [[plugin.prepend_previewers]]
 url = "*.{diff,patch}"
-run = 'piper -- delta --dark "$1"'
+run = 'piper -- delta --dark --paging=never --width=$w < "$1" 2>/dev/null'
 
 # JSON files formatted & colorized via jq
 [[plugin.prepend_previewers]]
 url = "*.json"
-run = 'piper -- jq -C . "$1" 2>/dev/null || bat -p --color=always "$1"'
+run = 'piper -- jq -C . "$1" 2>/dev/null || bat -p --color=always --terminal-width=$w "$1"'
 
 # PDF text preview via pdftotext
 [[plugin.prepend_previewers]]
 mime = "application/pdf"
-run = 'piper -- pdftotext -l 5 -nopgbrk "$1" - 2>/dev/null | bat -p -l man --color=always'
+run = 'piper -- pdftotext -l 5 -nopgbrk "$1" - 2>/dev/null | bat -p --color=always --wrap=character --terminal-width=$w'
 
-# Audio & Video stream/tags metadata via ffprobe
+# Audio & Video metadata preview via ffprobe + jq
 [[plugin.prepend_previewers]]
 mime = "{audio,video}/*"
-run = 'piper -- ffprobe -hide_banner -show_entries format=duration,bit_rate,size:format_tags "$1" 2>&1 | bat -p -l ini --color=always'
+run = 'piper -- s="$HOME/.config/yazi/scripts/media-preview.sh"; [ -x "$s" ] || s="$HOME/.dotfiles/.config/yazi/scripts/media-preview.sh"; "$s" "$1"'
+
+[[plugin.prepend_previewers]]
+url = "*.{mkv,mp4,webm,mov,avi,m4v,flv,wmv,ts,m2ts}"
+run = 'piper -- s="$HOME/.config/yazi/scripts/media-preview.sh"; [ -x "$s" ] || s="$HOME/.dotfiles/.config/yazi/scripts/media-preview.sh"; "$s" "$1"'
 
 # Man pages preview via man & bat
 [[plugin.prepend_previewers]]
-url = "*.[1-8]"
-run = 'piper -- man -l "$1" 2>/dev/null | bat -p -l man --color=always'
+url = "*.{[1-8],[1-8].gz}"
+run = 'piper -- MANWIDTH=$w man -l "$1" 2>/dev/null | col -bx | bat -p -l man --color=always'
 
 # Tar archives: File list with icons
 [[plugin.prepend_previewers]]
-url = "*.tar*"
-run = 'piper --format=url -- tar tf "$1"'
+url = "*.{tar,tar.*,tgz,tbz,tbz2,txz,tzst}"
+run = 'piper --format=url -- tar tf "$1" 2>/dev/null'
 
 # Zip archives
 [[plugin.prepend_previewers]]
 url = "*.{zip,cbz}"
-run = 'piper --format=url -- unzip -Z1 "$1"'
+run = 'piper --format=url -- unzip -Z1 "$1" 2>/dev/null'
 
 # 7z archives
 [[plugin.prepend_previewers]]
 url = "*.7z"
-run = 'piper -- 7z l "$1"'
+run = 'piper -- 7z l -ba "$1" 2>/dev/null'
 
-# CSV / TSV files
+# CSV / TSV files aligned into columns
 [[plugin.prepend_previewers]]
-url = "*.{csv,tsv}"
-run = 'piper -- bat -p --color=always "$1"'
+url = "*.csv"
+run = 'piper -- column -t -s, "$1" 2>/dev/null | bat -p --color=always --terminal-width=$w'
 
-# SQLite database schemas
+[[plugin.prepend_previewers]]
+url = "*.tsv"
+run = 'piper -- column -t -s "$(printf "\t")" "$1" 2>/dev/null | bat -p --color=always --terminal-width=$w'
+
+# SQLite database schemas (sqlite3 CLI or python3 fallback)
 [[plugin.prepend_previewers]]
 mime = "application/{x-sqlite3,sqlite3,vnd.sqlite3}"
-run = 'piper -- sqlite3 "$1" ".schema --indent"'
+run = 'piper -- if command -v sqlite3 >/dev/null 2>&1; then sqlite3 "$1" ".schema --indent" 2>/dev/null; else python3 -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(\"\n\n\".join(r[0]+\";\" for r in c.execute(\"SELECT sql FROM sqlite_master WHERE sql IS NOT NULL\")))" "$1" 2>/dev/null; fi | bat -p -l sql --color=always'
 
 # Directory tree preview with lsd
 [[plugin.prepend_previewers]]
 url = "*/"
-run = 'piper -- lsd --tree --depth 3 --color=always "$1"'
+run = 'piper -- lsd --tree --depth 3 --color=always "$1" 2>/dev/null'
 
 # Universal fallback previewer via bat for all other code/text files
 [[plugin.append_previewers]]
 url = "*"
-run = 'piper -- bat -p --color=always "$1"'
+run = 'piper -- bat -p --color=always --terminal-width=$w "$1" 2>/dev/null'
 
 [opener]
 open = [{ run = 'xdg-open %s', desc = "Open", orphan = true }]
@@ -98,7 +106,7 @@ neovide-fallback = [
   { run = 'neovide %s', desc = "Neovide", block = false, orphan = true, for = "unix" },
 ]
 play = [
-  { run = 'celluloid %s', desc = "Play", block = false, orphan = true, for = "unix" },
+  { run = 'mpv %s', desc = "Play with mpv", block = false, orphan = true, for = "unix" },
 ]
 
 [open]
@@ -106,6 +114,7 @@ prepend_rules = [
   { mime = "image/*", use = "image" },
   { mime = "text/*", use = "neovide-fallback" },
   { mime = "video/*", use = "play" },
+  { url = "*.{mkv,mp4,webm,mov,avi,m4v,flv,wmv,ts,m2ts}", use = "play" },
   { mime = "application/gzip", use = "open" },
   { mime = "application/pdf", use = "open" },
   { mime = "application/x-tar", use = "open" },
